@@ -2929,6 +2929,7 @@
       "hotkeyToSpeak": "{{hotkey}} للتحدث",
       "recording": "جاري التسجيل...",
       "processing": "جاري المعالجة...",
+      "pendingJobs": "{{n}} قيد المعالجة",
       "waitingForMicrophone": "في انتظار الميكروفون…"
     },
     "buttons": {

@@ -4580,6 +4580,7 @@
       "hotkeyToSpeak": "{{hotkey}} で話す",
       "recording": "録音中...",
       "processing": "処理中...",
+      "pendingJobs": "{{n}} 件処理中",
       "waitingForMicrophone": "マイクを待っています…"
     },
     "buttons": {

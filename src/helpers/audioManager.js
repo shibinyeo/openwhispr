@@ -32,6 +32,12 @@ import {
 } from "./preparedMicCapture";
 import { MicStreamHold } from "./micStreamHold";
 import { PcmTap } from "./pcmTap";
+import {
+  beginBatchJob,
+  endBatchJob,
+  cancelBatchJobs,
+  pendingBatchJobCount,
+} from "./dictationJobQueue";
 import { ActiveMicRecoveryController } from "./activeMicRecovery";
 import { followsSystemDefaultMic } from "./micSelectionRecovery";
 import {
@@ -1015,7 +1021,10 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     onPartialTranscript,
     onStreamingCommit,
     onTranslationFallback,
+    // Optional: count of batch transcriptions still pending behind a recording.
+    onPendingJobsChange = undefined,
   }) {
+    this.onPendingJobsChange = onPendingJobsChange;
     this.onStateChange = onStateChange;
     this.onError = onError;
     this.onNoAudio = onNoAudio;
@@ -1702,6 +1711,8 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       this.createBatchRecorder(micStream, preRoll);
       freshTap?.attach(micStream);
       preparedAdopted = true;
+      this._recordingSeq = (this._recordingSeq ?? 0) + 1;
+      this._batchStopRequestedAt = 0;
       this.isRecording = true;
       this.onStateChange?.({
         isRecording: true,
@@ -1731,7 +1742,21 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       // Online models stream+commit during capture, so PCM runs even with preview off.
       const streamingCommit = useLocalWhisper && isNvidia && isOnlineParakeetModel(parakeetModel);
       this._streamingCommitActive = false;
-      if (this._runsLocalPreview() && (showTranscriptionPreview || streamingCommit)) {
+      const previewBusy = Boolean(this._previewStopInFlight);
+      if (previewBusy && (showTranscriptionPreview || streamingCommit)) {
+        // The recording is still captured in full, so its final transcript
+        // decodes the whole recording instead of reusing streamed text.
+        logger.info(
+          "Skipping live preview: previous recording's preview is still stopping",
+          {},
+          "audio"
+        );
+      }
+      if (
+        !previewBusy &&
+        this._runsLocalPreview() &&
+        (showTranscriptionPreview || streamingCommit)
+      ) {
         try {
           this._previewAudioContext = new AudioContext({ sampleRate: 16000 });
           this._previewSource = this._previewAudioContext.createMediaStreamSource(micStream);
@@ -1881,13 +1906,17 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     // recording's spool.
     const spool = this._takeRecordingSpool();
     const activationCapture = this._takeActivationCapture();
+    // Forks synchronously, before any await, so the next recording can start
+    // while this one transcribes and can't clobber its per-recording state.
+    const job = beginBatchJob(this);
     try {
       if (activationCapture)
         void window.electronAPI?.stopActivationCapture?.(activationCapture).catch(() => {});
-      await this._finalizeBatchRecording(finalSegment, activationCapture);
+      await job._finalizeBatchRecording(finalSegment, activationCapture);
     } finally {
       this._cancelActivationCapture(activationCapture);
       spool?.finish();
+      await endBatchJob(this, job);
     }
   }
 
@@ -1895,18 +1924,30 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     const processingPipeline = this._startProcessingPipeline();
     processingPipeline.activationCapture = activationCapture;
     const wasCancelled = () => this._shouldAbandonProcessingPipeline(processingPipeline);
-    this.micRecovery.stop();
-    this.teardownSpeechGate();
-    const previewStopPromise = this.cleanupPreview({
-      showCleanup: this.shouldShowPreviewCleanupState(),
+    // `this` is the batch job; recorder teardown belongs to the manager, which
+    // may already be recording again by the time this job finishes.
+    const root = this._batchRoot ?? this;
+    root.micRecovery.stop();
+    root.teardownSpeechGate();
+    const previewStopPromise = root.cleanupPreview({
+      showCleanup: root.shouldShowPreviewCleanupState(),
     });
-    const rawWavPromise = this._batchPcmTap?.stop();
-    this._batchPcmTap = null;
-    this.isRecording = false;
+    // Main keeps one live-preview session. Until this stop settles, a newer
+    // recording must not open its own, or the two would swap streamed text.
+    root._previewStopInFlight = previewStopPromise;
+    const clearPreviewStop = () => {
+      if (root._previewStopInFlight === previewStopPromise) root._previewStopInFlight = null;
+    };
+    previewStopPromise.then(clearPreviewStop, clearPreviewStop);
+    const rawWavPromise = root._batchPcmTap?.stop();
+    root._batchPcmTap = null;
+    root.isRecording = false;
     this.isProcessing = true;
-    this.onStateChange?.({
+    // The manager reports idle: the job's own "processing" is surfaced as a
+    // pending-job count, so a new recording can start immediately.
+    root.onStateChange?.({
       isRecording: false,
-      isProcessing: true,
+      isProcessing: root === this,
       micCaptureStatus: "inactive",
     });
 
@@ -2038,10 +2079,14 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       return true;
     }
     if (this.mediaRecorder?.state === "recording") {
+      this._batchStopRequestedAt = Date.now();
       this.mediaRecorder.stop();
       return true;
     }
     if (this.isRecording && !this.isStreaming) {
+      // A stop already in flight finalizes through the recorder's onstop; a
+      // second finalize would queue a spurious empty job.
+      if (Date.now() - (this._batchStopRequestedAt ?? 0) < 2000) return true;
       // The mic died mid-recovery, so no live recorder exists; finalize what
       // was captured instead of leaving the recording unstoppable.
       void this.finalizeBatchRecording(null);
@@ -2235,6 +2280,12 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
   }
 
   cancelProcessing() {
+    const cancelledJobs = cancelBatchJobs(this);
+    if (cancelledJobs > 0) {
+      // Keep the live transcript of a recording in progress.
+      if (!this.isRecording) window.electronAPI?.dismissDictationPreview?.();
+      return true;
+    }
     this._cancelActivationCapture(this._activeProcessingPipeline?.activationCapture);
     if (this.isProcessing) {
       this._processingCancellationGeneration = (this._processingCancellationGeneration ?? 0) + 1;
@@ -4943,6 +4994,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       isPreparing: this.preparedMicCapture.active,
       isStreamingStartInProgress: this.streamingStartInProgress,
       isFinalizingStreaming: Boolean(this._streamingStopPromise),
+      pendingJobs: pendingBatchJobCount(this),
       micCaptureStatus: this.micCaptureStatus,
     };
   }
@@ -5332,7 +5384,13 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       }
       this.streamingStartInProgress = true;
 
-      if (this.isRecording || this.isStreaming || this.isProcessing || this._streamingStopPromise) {
+      if (
+        this.isRecording ||
+        this.isStreaming ||
+        this.isProcessing ||
+        this._streamingStopPromise ||
+        pendingBatchJobCount(this) > 0
+      ) {
         this._settleStreamingStart();
         return false;
       }

@@ -121,7 +121,7 @@ class WhisperManager {
     this.serverManager = new WhisperServerManager();
     this.currentServerModel = null;
     this.cachedVadModelPath = undefined;
-    this._transcribing = false;
+    this._transcribing = 0;
     this._rewarmInFlight = false;
     this._cudaBinaryManager = null;
     this._vulkanBinaryManager = null;
@@ -571,11 +571,12 @@ class WhisperManager {
 
   async transcribeViaServer(audioBlob, model, language, initialPrompt = null, options = {}) {
     // Mark the server busy so a wake re-warm doesn't kill an in-flight dictation. See #766.
-    this._transcribing = true;
+    // A counter: parallel dictation can have several jobs in flight at once.
+    this._transcribing += 1;
     try {
       return await this._runServerTranscription(audioBlob, model, language, initialPrompt, options);
     } finally {
-      this._transcribing = false;
+      this._transcribing -= 1;
     }
   }
 

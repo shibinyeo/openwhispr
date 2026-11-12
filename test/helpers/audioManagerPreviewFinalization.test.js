@@ -28,6 +28,7 @@ for (const streamingCommit of [false, true]) {
       return { success: true, text: "complete recording" };
     };
     let finalResult;
+    let jobAudioBlob;
     const manager = createManager({
       micRecovery: { stop() {} },
       teardownSpeechGate() {},
@@ -43,6 +44,8 @@ for (const streamingCommit of [false, true]) {
       async processAudio(blob, metadata) {
         assert.strictEqual(blob, recording);
         assert.equal(metadata.streamedText, undefined);
+        // The recording lives on the batch job running this, not the manager.
+        jobAudioBlob = this.lastAudioBlob;
         finalResult = await this.processWithLocalParakeet(blob, "orukeet-v0.1.0", metadata);
       },
     });
@@ -52,7 +55,7 @@ for (const streamingCommit of [false, true]) {
     assert.deepEqual(calls, ["stop-preview", "final-decode"]);
     assert.equal(finalResult.text, "complete recording");
     assert.equal(finalResult.rawText, "complete recording");
-    assert.strictEqual(manager.lastAudioBlob, recording);
+    assert.strictEqual(jobAudioBlob, recording);
   });
 }
 
@@ -65,6 +68,7 @@ test("a revoked preview preserves audio and carries the terminal refusal into pr
   window.electronAPI.stopDictationPreview = async () => refusal;
   const recording = new Blob([new Uint8Array(4096)], { type: "audio/webm" });
   let observed;
+  let jobAudioBlob;
   const manager = createManager({
     micRecovery: { stop() {} },
     teardownSpeechGate() {},
@@ -74,11 +78,12 @@ test("a revoked preview preserves audio and carries the terminal refusal into pr
     _startProcessingPipeline: () => ({}),
     _shouldAbandonProcessingPipeline: () => false,
     shouldShowPreviewCleanupState: () => false,
-    processAudio: async (_blob, metadata) => {
+    processAudio: async function (_blob, metadata) {
       observed = metadata.localPolicyRefusal;
+      jobAudioBlob = this.lastAudioBlob;
     },
   });
   await manager.finalizeBatchRecording(recording);
   assert.equal(observed?.code, refusal.code);
-  assert.strictEqual(manager.lastAudioBlob, recording);
+  assert.strictEqual(jobAudioBlob, recording);
 });

@@ -4580,6 +4580,7 @@
       "hotkeyToSpeak": "{{hotkey}} 說話",
       "recording": "錄音中...",
       "processing": "處理中...",
+      "pendingJobs": "{{n}} 個處理中",
       "waitingForMicrophone": "等待麥克風…"
     },
     "buttons": {

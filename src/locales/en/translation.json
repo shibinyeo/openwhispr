@@ -4936,6 +4936,7 @@
       "hotkeyToSpeak": "{{hotkey}} to talk",
       "recording": "Recording...",
       "processing": "Processing...",
+      "pendingJobs": "{{n}} processing",
       "waitingForMicrophone": "Waiting for microphone…"
     },
     "buttons": {

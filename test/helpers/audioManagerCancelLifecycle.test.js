@@ -64,6 +64,7 @@ function createBatchFinalizationManager(AudioManager, merge) {
     recordingStartTime: Date.now(),
     lastAudioBlob: null,
     micRecovery: { stop() {} },
+    preparedMicCapture: { active: false },
     teardownSpeechGate() {},
     cleanupPreview: async () => null,
     shouldShowPreviewCleanupState: () => false,
@@ -115,8 +116,9 @@ test("cancelling while batch segments merge never starts transcription", async (
   );
 
   const finalization = manager.finalizeBatchRecording(mergedBlob);
-  assert.equal(manager.isProcessing, true);
+  assert.equal(manager.getState().pendingJobs, 1, "the batch job is pending, not the manager");
   assert.equal(manager.cancelProcessing(), true);
+  assert.equal(manager.getState().pendingJobs, 0);
   merge.resolve(mergedBlob);
   await finalization;
 

@@ -4740,6 +4740,7 @@
       "hotkeyToSpeak": "{{hotkey}} для записи",
       "recording": "Запись...",
       "processing": "Обработка...",
+      "pendingJobs": "{{n}} в обработке",
       "waitingForMicrophone": "Ожидание микрофона…"
     },
     "buttons": {

@@ -24,6 +24,7 @@ import { VoiceModePanelCore } from "./components/dictation/VoiceModePanelCore";
 import { PillTooltip } from "./components/dictation/PillTooltip";
 import { PillCommandMenu } from "./components/dictation/PillCommandMenu";
 import { LiquidCancelButton } from "./components/dictation/LiquidCancelButton";
+import { PendingJobsBadge } from "./components/dictation/PendingJobsBadge";
 import { createMainWindowResizeCoordinator } from "./utils/mainWindowResizeCoordinator";
 import {
   LIVE_TRANSCRIPT_ENTRANCE_TIMING,
@@ -186,6 +187,7 @@ export default function App() {
   const {
     isRecording,
     isProcessing,
+    pendingJobs,
     isAssistantVoice,
     isPreparing,
     isStopping,
@@ -604,6 +606,16 @@ export default function App() {
               else cancelProcessing();
             }}
             onFusedSkinChange={setCancelSkinActive}
+          />
+          <PendingJobsBadge
+            count={pendingJobs}
+            align={voicePillPopoverAlign}
+            visible={
+              (isRecording || pendingJobs > 1) &&
+              !pillVisuallySuppressed &&
+              !panelOpen &&
+              !isHovered
+            }
           />
           {!panelMounted && isCommandMenuOpen && (
             <PillCommandMenu
