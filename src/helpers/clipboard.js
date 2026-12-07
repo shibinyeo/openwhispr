@@ -1925,6 +1925,30 @@ class ClipboardManager {
       else if (isTerminalTarget) args.push("--terminal");
     };
 
+    // Target detection above spawns hyprctl/xdotool and takes tens of milliseconds;
+    // a modifier pressed in that gap would still join the chord (on Hyprland a held
+    // Super turns wtype's Shift+Insert into Super+Shift+Escape, since bind matching
+    // reads wtype's keycodes through the physical keymap). So check once more right
+    // before injecting. A key that had to be waited out may have moved focus, so the
+    // target is detected again, at most twice.
+    const lastCheck = await this._awaitModifierRelease();
+    if (lastCheck.state === "held") {
+      this.safeLog("⌨️ Modifier keys held at injection time, leaving the text on the clipboard");
+      return { pasted: false, reason: "modifiers-held", restoreComplete: Promise.resolve() };
+    }
+    const modifierRechecks = options.modifierRechecks ?? 0;
+    if (lastCheck.waitedMs > 0 && modifierRechecks < 2) {
+      debugLogger.debug(
+        "Modifier pressed during target detection, detecting the target again",
+        { waitedMs: lastCheck.waitedMs, modifierRechecks },
+        "clipboard"
+      );
+      return this.pasteLinux(originalClipboard, {
+        ...options,
+        modifierRechecks: modifierRechecks + 1,
+      });
+    }
+
     // cosmic-comp has the virtual keyboard too, and wtype is the only way to give a
     // terminal there its Ctrl+Shift+V: the uinput fallback below is always Shift+Insert.
     if (isWayland && wtypeExists && (isWlroots || (isCosmic && isTerminalTarget))) {

@@ -1153,11 +1153,10 @@ test("KDE falls back to ephemeral uinput when ydotool fails", async () => {
   const result = await withWaylandEnvironment("KDE", () => manager.pasteLinux(null));
 
   assert.equal(result.method, "uinput");
-  assert.deepEqual(calls.map(({ command }) => command), [
-    "/tmp/linux-fast-paste",
-    "ydotool",
-    "/tmp/linux-fast-paste",
-  ]);
+  assert.deepEqual(
+    calls.map(({ command }) => command),
+    ["/tmp/linux-fast-paste", "ydotool", "/tmp/linux-fast-paste"]
+  );
   assert.deepEqual(calls[2].args, ["--uinput", "--shift-insert"]);
 });
 
@@ -1171,15 +1170,17 @@ test("KDE does not retry a failed ydotool after the native paths fail", async ()
   manager._isYdotoolDaemonRunning = () => true;
   manager._isYdotoolLegacy = () => false;
 
-  await assert.rejects(withWaylandEnvironment("KDE", () => manager.pasteLinux(null)), {
-    code: "PASTE_SIMULATION_FAILED",
-  });
+  await assert.rejects(
+    withWaylandEnvironment("KDE", () => manager.pasteLinux(null)),
+    {
+      code: "PASTE_SIMULATION_FAILED",
+    }
+  );
 
-  assert.deepEqual(calls.map(({ command }) => command), [
-    "/tmp/linux-fast-paste",
-    "ydotool",
-    "/tmp/linux-fast-paste",
-  ]);
+  assert.deepEqual(
+    calls.map(({ command }) => command),
+    ["/tmp/linux-fast-paste", "ydotool", "/tmp/linux-fast-paste"]
+  );
 });
 
 for (const [windowClass, expectedFlag] of [
@@ -1586,8 +1587,9 @@ for (const [desktop, commandExists, injector] of [
     const result = await withWaylandEnvironment(desktop, () => manager.pasteLinux(null));
 
     assert.deepEqual(spawnCalls[0], MODIFIER_WAIT_CALL);
+    assert.deepEqual(spawnCalls[1], MODIFIER_WAIT_CALL, "checked again right before injecting");
     assert.deepEqual(
-      spawnCalls.slice(1).map((call) => call.command),
+      spawnCalls.slice(2).map((call) => call.command),
       [injector]
     );
     assert.notEqual(result.pasted, false);
@@ -1616,6 +1618,72 @@ test("modifiers still held leave the text on the clipboard without injecting", a
   assert.equal(result.pasted, false);
   assert.equal(result.reason, "modifiers-held");
   assert.equal(restoreScheduled, false, "the transcript stays on the clipboard");
+});
+
+// Target detection takes tens of milliseconds; a modifier pressed in that gap must
+// not join the chord (a held Super on Hyprland turned wtype's Shift+Insert into the
+// user's Super+Shift+Escape bind).
+test("a modifier pressed during target detection and still held is never injected into", async () => {
+  const spawnCalls = [];
+  const TestClipboardManager = loadClipboardManager({
+    spawn: createSpawn(spawnCalls, [0, 0], {
+      stdout: ["MODIFIERS released 0\n", "MODIFIERS held 1500\n"],
+    }),
+    realModifierWait: true,
+  });
+  const manager = new TestClipboardManager();
+  let restoreScheduled = false;
+  manager.commandExists = (command) => command === "wtype";
+  manager.resolveLinuxFastPasteBinary = () => "/tmp/linux-fast-paste";
+  manager._restoreClipboardAfterDelay = async () => {
+    restoreScheduled = true;
+  };
+
+  const result = await withWaylandEnvironment("Sway", () =>
+    manager.pasteLinux({ type: "text", data: "previous clipboard" })
+  );
+
+  assert.deepEqual(spawnCalls, [MODIFIER_WAIT_CALL, MODIFIER_WAIT_CALL]);
+  assert.equal(result.reason, "modifiers-held");
+  assert.equal(restoreScheduled, false, "the transcript stays on the clipboard");
+});
+
+test("a modifier waited out during target detection detects the target again", async () => {
+  const spawnCalls = [];
+  const TestClipboardManager = loadClipboardManager({
+    spawn: createSpawn(spawnCalls, [0, 0, 0, 0, 0], {
+      stdout: [
+        "MODIFIERS released 0\n",
+        "MODIFIERS released 300\n",
+        "MODIFIERS released 0\n",
+        "MODIFIERS released 0\n",
+      ],
+    }),
+    realModifierWait: true,
+  });
+  const manager = new TestClipboardManager();
+  let detections = 0;
+  manager.commandExists = (command) => command === "wtype";
+  manager.resolveLinuxFastPasteBinary = () => "/tmp/linux-fast-paste";
+  manager._detectHyprlandWindowClass = () => {
+    detections += 1;
+    return "kitty";
+  };
+
+  const result = await withWaylandEnvironment("Hyprland", () => manager.pasteLinux(null));
+
+  assert.equal(detections, 2, "focus may have moved while the key was held");
+  assert.deepEqual(
+    spawnCalls.map((call) => call.command),
+    [
+      "/tmp/linux-fast-paste",
+      "/tmp/linux-fast-paste",
+      "/tmp/linux-fast-paste",
+      "/tmp/linux-fast-paste",
+      "wtype",
+    ]
+  );
+  assert.equal(result.method, "wtype");
 });
 
 // Stands in for `command -v` (only `installed` commands exist, and succeed) and for
@@ -1714,6 +1782,7 @@ test("niri pastes once wl-copy wrote the Wayland clipboard", async (t) => {
   assert.notEqual(result.pasted, false);
   assert.deepEqual(spawnCalls, [
     MODIFIER_WAIT_CALL,
+    MODIFIER_WAIT_CALL,
     { command: "/tmp/linux-fast-paste", args: ["--uinput", "--shift-insert"] },
   ]);
 });
@@ -1775,8 +1844,8 @@ test("a wl-copy installed after a held-back paste counts at once", async (t) => 
   });
   assert.deepEqual(
     spawnCalls.map((call) => call.args[0]),
-    ["--capabilities", "--uinput"],
-    "only the second paste waits and injects"
+    ["--capabilities", "--capabilities", "--uinput"],
+    "only the second paste waits (before and after target detection) and injects"
   );
 });
 
@@ -1863,7 +1932,7 @@ test("the paste target is detected after the modifier wait", async () => {
 
   await withWaylandEnvironment("Hyprland", () => manager.pasteLinux(null));
 
-  assert.deepEqual(spawnCalls, [MODIFIER_WAIT_CALL]);
+  assert.deepEqual(spawnCalls, [MODIFIER_WAIT_CALL, MODIFIER_WAIT_CALL]);
   assert.match(dispatched[0], /mods = "CTRL SHIFT", key = "V"/);
 });
 
@@ -1888,7 +1957,7 @@ for (const [label, output] of [
 
     assert.deepEqual(
       spawnCalls.map((call) => call.command),
-      ["/tmp/linux-fast-paste", "wtype"]
+      ["/tmp/linux-fast-paste", "/tmp/linux-fast-paste", "wtype"]
     );
   });
 }
