@@ -1,7 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { splitAtPauses } = require("../../src/helpers/parakeetSegmentation");
+const {
+  splitAtPauses,
+  speechLevel,
+  holdsNoSpeech,
+} = require("../../src/helpers/parakeetSegmentation");
 
 const SAMPLE_RATE = 16000;
 const OPTIONS = { sampleRate: SAMPLE_RATE, maxSegmentSeconds: 15 };
@@ -179,4 +183,45 @@ test("segments cover the input in order without gaps or overlap", () => {
   assert.ok(segments.every((segment) => seconds(segment) <= 15));
   assert.ok(segments.every((segment) => segment.length % 4 === 0));
   assert.ok(Buffer.concat(segments).equals(samples));
+});
+
+// Taken from a recording whose last 1.8 s was room noise: speech windows peaked
+// near 0.024 RMS, the tail at 0.003, both above the 0.001 silence floor.
+test("a noise-only tail holds no speech, measured against the recording", () => {
+  const recording = pcm([
+    { seconds: 15, amplitude: 0.03 },
+    { seconds: 1.8, amplitude: 0.004 },
+  ]);
+  const level = speechLevel(recording, SAMPLE_RATE);
+  const tail = recording.subarray(15 * SAMPLE_RATE * 4);
+
+  assert.equal(holdsNoSpeech(tail, SAMPLE_RATE, level), true);
+});
+
+test("a tail with a word in it holds speech, even trailing off", () => {
+  const recording = pcm([
+    { seconds: 15, amplitude: 0.03 },
+    { seconds: 1, amplitude: 0.004 },
+    { seconds: 0.4, amplitude: 0.015 },
+    { seconds: 0.4, amplitude: 0.004 },
+  ]);
+  const level = speechLevel(recording, SAMPLE_RATE);
+  const tail = recording.subarray(15 * SAMPLE_RATE * 4);
+
+  assert.equal(holdsNoSpeech(tail, SAMPLE_RATE, level), false);
+});
+
+test("one loud click does not set the speech level", () => {
+  const recording = pcm([
+    { seconds: 15, amplitude: 0.03 },
+    { seconds: 0.1, amplitude: 0.5 },
+    { seconds: 2, amplitude: 0.004 },
+  ]);
+  const level = speechLevel(recording, SAMPLE_RATE);
+
+  assert.ok(level < 0.03, `speech level ${level} follows the speech, not the click`);
+});
+
+test("an empty recording has no speech level", () => {
+  assert.equal(speechLevel(Buffer.alloc(0), SAMPLE_RATE), 0);
 });

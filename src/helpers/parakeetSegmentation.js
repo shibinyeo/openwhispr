@@ -90,4 +90,48 @@ function splitAtPauses(samples, { sampleRate, maxSegmentSeconds }) {
   return segments;
 }
 
-module.exports = { splitAtPauses };
+// A segment decoded to nothing is lost speech only if it held speech. An absolute
+// floor can't tell: room noise or a key click in the pause before the stop sits
+// above it. So a segment is judged against the recording's own speech level, the
+// loudness its words reach. The 98th percentile of 100 ms windows lands on speech
+// once a recording holds half a second of it, and one click can't set it.
+const LEVEL_WINDOW_SECONDS = 0.1;
+const SPEECH_LEVEL_PERCENTILE = 0.98;
+// Speech trailing off still peaks within about 9 dB of the rest; noise stays lower.
+const SPEECH_FRACTION = 0.35;
+
+function windowLevels(samples, sampleRate) {
+  const windowBytes = Math.max(
+    BYTES_PER_SAMPLE,
+    Math.round(LEVEL_WINDOW_SECONDS * sampleRate) * BYTES_PER_SAMPLE
+  );
+  const levels = [];
+  for (let offset = 0; offset < samples.length; offset += windowBytes) {
+    const end = Math.min(offset + windowBytes, samples.length);
+    const count = Math.floor((end - offset) / BYTES_PER_SAMPLE);
+    if (count === 0) break;
+    let sum = 0;
+    for (let i = offset; i + BYTES_PER_SAMPLE <= end; i += BYTES_PER_SAMPLE) {
+      const value = samples.readFloatLE(i);
+      sum += value * value;
+    }
+    levels.push(Math.sqrt(sum / count));
+  }
+  return levels;
+}
+
+// samples: Buffer of float32 PCM for the whole recording.
+function speechLevel(samples, sampleRate) {
+  const levels = windowLevels(samples, sampleRate).sort((a, b) => a - b);
+  if (levels.length === 0) return 0;
+  return levels[Math.floor(SPEECH_LEVEL_PERCENTILE * (levels.length - 1))];
+}
+
+// True when no 100 ms of the segment comes near the recording's speech level, so
+// an empty decode of it lost nothing.
+function holdsNoSpeech(segment, sampleRate, recordingSpeechLevel) {
+  const loudest = Math.max(0, ...windowLevels(segment, sampleRate));
+  return loudest < recordingSpeechLevel * SPEECH_FRACTION;
+}
+
+module.exports = { splitAtPauses, speechLevel, holdsNoSpeech };

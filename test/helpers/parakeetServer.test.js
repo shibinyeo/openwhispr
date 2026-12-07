@@ -26,7 +26,7 @@ function wavFromSeconds(spans) {
   buf.writeUInt32LE(dataSize, 40);
   let offset = 44;
   for (const span of spans) {
-    const amplitude = span.silent ? 0 : 8000;
+    const amplitude = span.silent ? 0 : (span.amplitude ?? 8000);
     for (let i = 0; i < span.seconds * SAMPLE_RATE; i++) {
       buf.writeInt16LE(i % 2 === 0 ? amplitude : -amplitude, offset);
       offset += 2;
@@ -133,6 +133,34 @@ test("a silent segment decoding to empty is not retried or flagged", async () =>
 
   assert.equal(result.text, "alpha omega");
   assert.ok(!result.truncated, "silence is not data loss");
+  assert.equal(fake.calls.length, 3);
+});
+
+// Room noise or a key click in the pause before the stop sits above the absolute
+// silence floor, but no word is in it: an empty decode there lost nothing.
+test("a noise-only tail decoding to empty is not retried or flagged", async () => {
+  const fake = fakeWsServer([{ text: "alpha" }, { text: "" }]);
+  const manager = managerWith(fake);
+
+  const result = await manager.transcribe(
+    wavFromSeconds([{ seconds: 15 }, { seconds: 2, amplitude: 1000 }])
+  );
+
+  assert.equal(result.text, "alpha");
+  assert.ok(!result.truncated, "noise is not lost speech");
+  assert.equal(fake.calls.length, 2);
+});
+
+test("a quieter but spoken tail decoding to empty is still retried and flagged", async () => {
+  const fake = fakeWsServer([{ text: "alpha" }, { text: "" }, { text: "" }]);
+  const manager = managerWith(fake);
+
+  const result = await manager.transcribe(
+    wavFromSeconds([{ seconds: 15 }, { seconds: 2, amplitude: 4000 }])
+  );
+
+  assert.equal(result.text, "alpha");
+  assert.equal(result.truncated, true);
   assert.equal(fake.calls.length, 3);
 });
 

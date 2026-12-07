@@ -15,7 +15,7 @@ const {
 const { getSafeTempDir } = require("./safeTempDir");
 const { createAbortError } = require("./abortError");
 const ParakeetWsServer = require("./parakeetWsServer");
-const { splitAtPauses } = require("./parakeetSegmentation");
+const { splitAtPauses, speechLevel, holdsNoSpeech } = require("./parakeetSegmentation");
 const {
   getModelRuntime,
   getModelType,
@@ -254,10 +254,20 @@ class ParakeetServerManager {
         shortestSegmentSeconds: shortestSegmentBytes / BYTES_PER_SAMPLE / SAMPLE_RATE,
       });
 
+      // Computed once an empty decode needs judging: most segments return text.
+      let recordingSpeechLevel = null;
+      const isNoSpeech = (segment) => {
+        if (computeFloat32RMS(segment) < SILENCE_RMS_THRESHOLD) return true;
+        recordingSpeechLevel ??= speechLevel(samples, SAMPLE_RATE);
+        return holdsNoSpeech(segment, SAMPLE_RATE, recordingSpeechLevel);
+      };
+
       const decodeSegment = async (segment, segmentIndex) => {
         throwIfAborted();
         const first = await this.wsServer.transcribe(segment, SAMPLE_RATE, { signal });
-        if (first.text || computeFloat32RMS(segment) < SILENCE_RMS_THRESHOLD) return first;
+        // Room noise in the pause before the stop decodes to nothing too, and
+        // flagging that as a partial transcript would be a false alarm.
+        if (first.text || isNoSpeech(segment)) return first;
         throwIfAborted();
         // An empty decode of audible audio silently amputates the transcript
         // (#1435: dictation openings dropped); retry once before conceding.
