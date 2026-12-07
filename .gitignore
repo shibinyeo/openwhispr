@@ -267,8 +267,9 @@ $RECYCLE.BIN/
 *.swo
 *~
 
-# AI agent skills (keep local)
-.claude/
+# AI agent skills (keep local); topic docs in .claude/rules/ are tracked
+.claude/*
+!.claude/rules/
 .agent/
 .agents/
 .cline/
