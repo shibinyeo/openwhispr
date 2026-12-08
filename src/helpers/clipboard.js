@@ -201,7 +201,12 @@ class ClipboardManager {
       try {
         const result = spawnWlCopy([], text);
         if (result.status === 0) {
-          clipboard.writeText(text);
+          // Where wl-copy is required, an X11 write as well makes the compositor swap
+          // wl-copy's selection for one bridged from XWayland (Hyprland does it within a
+          // few hundred milliseconds). That bridge can break and serve empty text, so a
+          // paste and every later Ctrl+V read nothing. X11 apps still get the text: the
+          // compositor hands them the Wayland selection when they take focus.
+          if (!getLinuxSessionInfo().requiresWlCopy) clipboard.writeText(text);
           return true;
         }
       } catch {}
@@ -932,7 +937,11 @@ class ClipboardManager {
     if (!holdsSession && typeof expectedText === "string") {
       let currentText = null;
       try {
-        currentText = clipboard.readText();
+        // Only wl-copy wrote the transcript there, and XWayland reads of the Wayland
+        // clipboard are refused while a Wayland window has focus.
+        currentText = getLinuxSessionInfo().requiresWlCopy
+          ? this._readWaylandClipboardText()
+          : clipboard.readText();
       } catch {}
 
       if (currentText !== expectedText) {

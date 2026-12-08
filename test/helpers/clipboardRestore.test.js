@@ -65,6 +65,20 @@ const fakeClipboard = {
   },
 };
 
+// The suite runs as on a CI host: a developer's own Wayland session must not choose
+// the clipboard paths under test, or let them reach the real wl-copy and wl-paste.
+for (const key of [
+  "WAYLAND_DISPLAY",
+  "XDG_SESSION_TYPE",
+  "XDG_CURRENT_DESKTOP",
+  "XDG_SESSION_DESKTOP",
+  "DESKTOP_SESSION",
+  "HYPRLAND_INSTANCE_SIGNATURE",
+  "SWAYSOCK",
+]) {
+  delete process.env[key];
+}
+
 const emptyImage = { isEmpty: () => true };
 const nonEmptyImage = { isEmpty: () => false };
 
@@ -1765,7 +1779,11 @@ for (const [label, desktop, installed, statuses, reason] of [
     assert.equal(result.pasted, false);
     assert.equal(result.reason, reason);
     assert.deepEqual(spawnCalls, [], "no modifier wait and no chord");
-    assert.equal(fakeClipboard.text, "transcript", "the text stays on the clipboard");
+    // A clipboard write wl-copy made holds the transcript on the Wayland side alone.
+    const wlCopyWrote = installed.includes("wl-copy") && statuses.wlCopyStatus !== null;
+    if (!wlCopyWrote) {
+      assert.equal(fakeClipboard.text, "transcript", "the text stays on the clipboard");
+    }
   });
 }
 
@@ -2630,6 +2648,75 @@ test("_writeClipboardWayland on KDE writes wl-copy (Wayland) and Electron's X11 
     [["wl-copy", ["--", "dictated KDE text"]]]
   );
   assert.equal(fakeClipboard.text, "dictated KDE text");
+});
+
+// Hyprland swaps wl-copy's selection for one bridged from an X11 write, and that
+// bridge can break and serve empty text to every paste.
+test("_writeClipboardWayland on Hyprland leaves the clipboard to wl-copy", async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "linux" });
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  const spawnSyncCalls = [];
+  const TestClipboardManager = loadClipboardManager({
+    spawnSync: createSpawnSync(spawnSyncCalls),
+  });
+  const manager = new TestClipboardManager();
+  manager.commandExists = (cmd) => cmd === "wl-copy";
+  resetClipboard({ text: "previous" });
+
+  const wrote = await withWaylandEnvironment("Hyprland", async () =>
+    manager._writeClipboardWayland("dictated Hyprland text")
+  );
+
+  assert.equal(wrote, true);
+  assert.deepEqual(
+    spawnSyncCalls.map((call) => [call.command, call.args]),
+    [["wl-copy", ["--", "dictated Hyprland text"]]]
+  );
+  assert.deepEqual(fakeClipboard.writes, [], "no X11 write");
+});
+
+test("a Hyprland restore checks the Wayland clipboard, which only wl-copy wrote", async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "linux" });
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  let waylandText = "dictated text";
+  const wlCopies = [];
+  const TestClipboardManager = loadClipboardManager({
+    spawnSync: (command, args = []) => {
+      if (command === "sh") return { status: 0 };
+      if (command === "wl-paste") return { status: 0, stdout: Buffer.from(waylandText) };
+      if (command === "wl-copy") {
+        wlCopies.push(args);
+        if (args[0] === "--") waylandText = args[1];
+        return { status: 0 };
+      }
+      return { status: 1 };
+    },
+  });
+  const manager = new TestClipboardManager();
+  const restore = () =>
+    withWaylandEnvironment("Hyprland", () =>
+      manager._restoreClipboardAfterDelay(
+        { type: "text", data: "previous clipboard" },
+        {
+          delayMs: 0,
+          expectedText: "dictated text",
+          restore: () => manager._writeClipboardWayland("previous clipboard"),
+        }
+      )
+    );
+
+  // XWayland reads nothing while a Wayland window has focus.
+  resetClipboard({ text: "" });
+  await restore();
+  assert.equal(waylandText, "previous clipboard");
+
+  waylandText = "copied since";
+  wlCopies.length = 0;
+  await restore();
+  assert.equal(waylandText, "copied since");
+  assert.deepEqual(wlCopies, []);
 });
 
 test("_writeClipboardWayland on KDE uses renderer fallback when wl-copy is unavailable", async () => {
