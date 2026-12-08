@@ -6,7 +6,7 @@
 #   cd packaging/arch && makepkg -fi
 pkgname=openwhispr-custom
 pkgver=1.11.1
-pkgrel=1
+pkgrel=4
 pkgdesc="OpenWhispr fork with parallel dictation (voice-to-text with local Whisper/Parakeet)"
 arch=('x86_64')
 url="https://github.com/shibinyeo/openwhispr"
