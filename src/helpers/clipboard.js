@@ -777,19 +777,16 @@ class ClipboardManager {
         String(MODIFIER_RELEASE_WAIT_MS),
       ]);
       let stdout = "";
-      let timedOut = false;
+      let settled = false;
       const timeoutId = setTimeout(() => {
-        timedOut = true;
+        settled = true;
         killProcess(proc, "SIGKILL");
         resolve(unknown);
       }, MODIFIER_RELEASE_WAIT_MS + 1000);
 
-      proc.stdout?.on("data", (data) => {
-        stdout += data.toString();
-      });
-
-      proc.on("close", () => {
-        if (timedOut) return;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timeoutId);
         const [, state = "unknown", waitedMs = "0"] =
           stdout.match(/^MODIFIERS (released|held|unknown) (\d+)$/m) || [];
@@ -808,9 +805,21 @@ class ClipboardManager {
           );
         }
         resolve({ state, waitedMs: Number(waitedMs) });
+      };
+
+      // The helper prints its verdict before closing the input devices, which takes
+      // tens of milliseconds; a key pressed meanwhile would join the chord injected
+      // after the exit. So the verdict counts as soon as its line arrives.
+      proc.stdout?.on("data", (data) => {
+        stdout += data.toString();
+        if (/^MODIFIERS (released|held|unknown) \d+$/m.test(stdout)) finish();
       });
 
+      proc.on("close", finish);
+
       proc.on("error", () => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timeoutId);
         resolve(unknown);
       });

@@ -1610,6 +1610,30 @@ for (const [desktop, commandExists, injector] of [
   });
 }
 
+// Closing a score of evdev devices takes tens of milliseconds after the helper's
+// verdict, and a key pressed meanwhile would join the chord (Super held for the
+// next dictation turned a kitty paste into Super+Ctrl+Shift+V).
+test("the modifier verdict counts as soon as its line arrives, before the helper exits", async () => {
+  let helper;
+  const TestClipboardManager = loadClipboardManager({
+    spawn: () => {
+      helper = new EventEmitter();
+      helper.stdout = new EventEmitter();
+      helper.stderr = new EventEmitter();
+      process.nextTick(() => helper.stdout.emit("data", "MODIFIERS released 0\n"));
+      return helper;
+    },
+    realModifierWait: true,
+  });
+  const manager = new TestClipboardManager();
+  manager.resolveLinuxFastPasteBinary = () => "/tmp/linux-fast-paste";
+
+  const result = await manager._awaitModifierRelease();
+
+  assert.deepEqual(result, { state: "released", waitedMs: 0 });
+  helper.emit("close", 0);
+});
+
 test("modifiers still held leave the text on the clipboard without injecting", async () => {
   const spawnCalls = [];
   const TestClipboardManager = loadClipboardManager({

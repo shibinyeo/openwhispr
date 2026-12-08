@@ -1044,12 +1044,24 @@ static long monotonic_ms(void) {
     return now.tv_sec * 1000L + now.tv_nsec / 1000000L;
 }
 
+/* Prints the verdict before the devices close: each evdev close takes several
+ * milliseconds, and the caller injects its chord as soon as it reads the line, so
+ * a key pressed while they closed would join that chord. */
+static void report_modifier_state(modifier_state_t state, int waited_ms) {
+    static const char *state_names[] = { "released", "held", "unknown" };
+    printf("MODIFIERS %s %d\n", state_names[state], waited_ms);
+    fflush(stdout);
+}
+
 static modifier_state_t await_modifier_release(int timeout_ms, int *waited_ms) {
     Display *display = is_wayland_session() ? NULL : XOpenDisplay(NULL);
     int fds[MAX_KEYBOARDS];
     int count = display ? 0 : open_keyboards(fds);
     *waited_ms = 0;
-    if (!display && count == 0) return MODIFIERS_UNKNOWN;
+    if (!display && count == 0) {
+        report_modifier_state(MODIFIERS_UNKNOWN, 0);
+        return MODIFIERS_UNKNOWN;
+    }
 
     /* Measured on the clock, not by counting sleeps: usleep overshoots under
      * load, and the caller kills a helper that runs past timeout + 1s. */
@@ -1062,10 +1074,11 @@ static modifier_state_t await_modifier_release(int timeout_ms, int *waited_ms) {
         *waited_ms = (int)(monotonic_ms() - started_at);
     }
 
+    if (state == MODIFIERS_RELEASED && *waited_ms > 0) usleep(MODIFIER_SETTLE_MS * 1000);
+    report_modifier_state(state, *waited_ms);
+
     if (display) XCloseDisplay(display);
     for (int i = 0; i < count; i++) close(fds[i]);
-
-    if (state == MODIFIERS_RELEASED && *waited_ms > 0) usleep(MODIFIER_SETTLE_MS * 1000);
     return state;
 }
 
@@ -1119,10 +1132,8 @@ int main(int argc, char *argv[]) {
     if (input_region_server) return serve_input_region(target_window);
 
     if (modifier_wait_ms >= 0) {
-        static const char *state_names[] = { "released", "held", "unknown" };
         int waited_ms;
-        modifier_state_t state = await_modifier_release(modifier_wait_ms, &waited_ms);
-        printf("MODIFIERS %s %d\n", state_names[state], waited_ms);
+        await_modifier_release(modifier_wait_ms, &waited_ms);
         return 0;
     }
 
